@@ -6,6 +6,8 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, LabeledPri
 
 TOKEN = os.environ.get('TOKEN')
 PAY_TOKEN = os.environ.get('PAY_TOKEN', '')
+# ID администратора (ваш Telegram ID). Пока 0 — бот подскажет командой /myid
+ADMIN_ID = int(os.environ.get('ADMIN_ID', '0'))
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
@@ -14,7 +16,6 @@ app = Flask(__name__)
 def index():
     return "Bot is running!"
 
-# 🛒 Склад аккаунтов (замените на реальные)
 STOCK_LIST = [
     "europe_acc_1@gmail.com:pass123",
     "europe_acc_2@gmail.com:pass456",
@@ -23,11 +24,10 @@ STOCK_LIST = [
     "europe_acc_5@gmail.com:pass102"
 ]
 
-# 💰 НОВЫЕ ДЕШЁВЫЕ ЦЕНЫ
 PRICES_STARS = {1: 50, 5: 200, 10: 350}
 PRICES_RUB   = {1: 100, 5: 400, 10: 700}
 
-MANUAL_PAY_DETAILS = "💳 Перевод по СБП/карте: +7 900 000-00-00 (Иван И.)\nПосле оплаты нажмите «Я оплатил»."
+MANUAL_PAY_DETAILS = "💳 Перевод по СБП/карте: +7 900 000-00-00 (Иван И.)"
 
 def get_main_menu():
     markup = InlineKeyboardMarkup()
@@ -37,6 +37,10 @@ def get_main_menu():
             callback_data=f"buy_{amount}"
         ))
     return markup
+
+@bot.message_handler(commands=['myid'])
+def my_id(message):
+    bot.send_message(message.chat.id, f"Ваш Telegram ID: `{message.chat.id}`", parse_mode='Markdown')
 
 @bot.message_handler(commands=['start'])
 def start_message(message):
@@ -63,7 +67,7 @@ def handle_buy(call):
     else:
         bot.send_message(call.message.chat.id, f"❌ В наличии только {len(STOCK_LIST)} шт.")
 
-# --- ОПЛАТА ЗВЁЗДАМИ ---
+# --- ЗВЁЗДЫ ---
 @bot.callback_query_handler(func=lambda call: call.data.startswith("pay_stars_"))
 def handle_pay_stars(call):
     bot.answer_callback_query(call.id)
@@ -80,7 +84,7 @@ def handle_pay_stars(call):
             prices=prices
         )
 
-# --- ОПЛАТА РУБЛЯМИ ---
+# --- РУБЛИ (С ПРОВЕРКОЙ АДМИНОМ) ---
 @bot.callback_query_handler(func=lambda call: call.data.startswith("pay_rub_"))
 def handle_pay_rub(call):
     bot.answer_callback_query(call.id)
@@ -102,20 +106,74 @@ def handle_pay_rub(call):
         )
     else:
         markup = InlineKeyboardMarkup()
-        markup.add(InlineKeyboardButton("✅ Я оплатил", callback_data=f"manual_paid_{amount}"))
+        markup.add(InlineKeyboardButton("📸 Я оплатил, отправить чек", callback_data=f"send_receipt_{amount}"))
         markup.add(InlineKeyboardButton("❌ Отмена", callback_data="menu"))
         bot.send_message(
             call.message.chat.id,
-            f"🧾 К оплате: {PRICES_RUB[amount]} ₽\n\n{MANUAL_PAY_DETAILS}",
+            f"🧾 К оплате: {PRICES_RUB[amount]} ₽\n\n{MANUAL_PAY_DETAILS}\n\nПосле перевода нажмите кнопку ниже и пришлите скриншот чека.",
             reply_markup=markup
         )
 
-@bot.callback_query_handler(func=lambda call: call.data.startswith("manual_paid_"))
-def handle_manual_paid(call):
+@bot.callback_query_handler(func=lambda call: call.data.startswith("send_receipt_"))
+def ask_receipt(call):
     bot.answer_callback_query(call.id)
     amount = int(call.data.split("_")[2])
-    bot.send_message(call.message.chat.id, "⏳ Проверяем оплату...")
-    issue_accounts(call.message.chat.id, amount)
+    bot.send_message(call.message.chat.id, "📸 Пришлите скриншот или фото чека одним сообщением.")
+    # Сохраняем, сколько штук ждём (в памяти процесса)
+    bot.receipt_pending = getattr(bot, 'receipt_pending', {})
+    bot.receipt_pending[call.message.chat.id] = amount
+    bot.register_next_step_handler_by_chat_id(call.message.chat.id, receive_receipt)
+
+def receive_receipt(message):
+    amount = getattr(bot, 'receipt_pending', {}).get(message.chat.id)
+    if not amount:
+        return
+    if not (message.photo or message.document):
+        bot.send_message(message.chat.id, "❌ Нужно прислать именно фото или скриншот чека. Попробуйте снова.")
+        bot.register_next_step_handler_by_chat_id(message.chat.id, receive_receipt)
+        return
+
+    # Убираем из ожидания
+    bot.receipt_pending.pop(message.chat.id, None)
+
+    if ADMIN_ID == 0:
+        bot.send_message(message.chat.id, "⚠️ Админ ещё не настроил подтверждение (ADMIN_ID). Напишите ему вручную.")
+        return
+
+    # Пересылаем чек админу
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("✅ Выдать товар", callback_data=f"approve_{message.chat.id}_{amount}"))
+    markup.add(InlineKeyboardButton("❌ Отклонить", callback_data=f"reject_{message.chat.id}"))
+
+    caption = (
+        f"🧾 Новый заказ (рубли)\n"
+        f"Покупатель: {message.from_user.first_name} (@{message.from_user.username})\n"
+        f"ID: {message.chat.id}\n"
+        f"Количество: {amount} шт.\n"
+        f"Сумма: {PRICES_RUB[amount]} ₽"
+    )
+    bot.send_message(ADMIN_ID, caption, reply_markup=markup)
+    bot.send_message(message.chat.id, "✅ Чек отправлен администратору. Ожидайте подтверждения.")
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("approve_") or call.data.startswith("reject_"))
+def admin_decision(call):
+    if call.message.chat.id != ADMIN_ID:
+        bot.answer_callback_query(call.id, "⛔ Только администратор может подтверждать.", show_alert=True)
+        return
+
+    if call.data.startswith("approve_"):
+        _, buyer_id, amount = call.data.split("_")
+        buyer_id = int(buyer_id)
+        amount = int(amount)
+        bot.answer_callback_query(call.id, "Выдаём...")
+        issue_accounts(buyer_id, amount)
+        bot.edit_message_text(call.message.text + "\n\n✅ Подтверждено", call.message.chat.id, call.message.message_id)
+    else:
+        _, buyer_id = call.data.split("_")
+        buyer_id = int(buyer_id)
+        bot.answer_callback_query(call.id, "Отклонено")
+        bot.send_message(buyer_id, "❌ Оплата не подтверждена. Свяжитесь с администратором.")
+        bot.edit_message_text(call.message.text + "\n\n❌ Отклонено", call.message.chat.id, call.message.message_id)
 
 @bot.pre_checkout_query_handler(func=lambda query: True)
 def process_pre_checkout(pre_checkout_query):
