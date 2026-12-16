@@ -27,7 +27,7 @@ STOCK_LIST = [
 PRICES_STARS = {1: 50, 5: 200, 10: 350}
 PRICES_RUB   = {1: 100, 5: 400, 10: 700}
 
-MANUAL_PAY_DETAILS = "💳 Перевод по СБП/карте: +7 900 000-00-00 (Иван И.)"
+MANUAL_PAY_DETAILS = "💳 Перевод по ОАО АСБ БЕЛАРУСБАНК ПО карте:9112380052172816 (MATSVEI SHABLOUSKI.)"
 
 def get_main_menu():
     markup = InlineKeyboardMarkup()
